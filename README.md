@@ -1,4 +1,4 @@
-# MySynth - Basic Modular Sound Machine
+# MySynth - Sols Sound Machine
 
 A modern web-based synthesizer with a 16-pad grid interface built with React, Vite, and WebAudio API.
 
