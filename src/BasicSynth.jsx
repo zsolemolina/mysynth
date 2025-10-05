@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from "react";
 
-// Basic Modular Sound Machine UI (React)
+// Sols Sound Machine 
 // - Default export React component
 // - Tailwind CSS classes used for layout/styling
 // - Simple WebAudio implementation to demonstrate parameter flow
@@ -15,6 +15,122 @@ import React, { useState, useRef, useEffect } from "react";
 const midiToFreq = (m) => 440 * Math.pow(2, (m - 69) / 12);
 
 const DEFAULT_ADSR = { attack: 0.01, decay: 0.2, sustain: 0.8, release: 0.3 };
+
+// Note names for display
+const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+
+// Convert MIDI note to note name
+const midiToNoteName = (midi) => {
+  const octave = Math.floor(midi / 12) - 1;
+  const noteIndex = midi % 12;
+  return NOTE_NAMES[noteIndex] + octave;
+};
+
+// Waveform Visualizer Component
+function WaveformVisualizer({ audioContext, analyzerNode, activeNotes }) {
+  const canvasRef = useRef(null);
+  const animationRef = useRef(null);
+
+  useEffect(() => {
+    if (!audioContext || !analyzerNode || !canvasRef.current) return;
+
+    const canvas = canvasRef.current;
+    const ctx = canvas.getContext('2d');
+    const bufferLength = analyzerNode.frequencyBinCount;
+    const dataArray = new Uint8Array(bufferLength);
+    const timeDataArray = new Uint8Array(bufferLength);
+
+    const draw = () => {
+      // Get frequency and time domain data
+      analyzerNode.getByteFrequencyData(dataArray);
+      analyzerNode.getByteTimeDomainData(timeDataArray);
+
+      // Clear canvas
+      ctx.fillStyle = '#1F2937';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      // Draw waveform (time domain)
+      ctx.strokeStyle = '#8B5CF6';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+
+      const sliceWidth = canvas.width / bufferLength;
+      let x = 0;
+
+      for (let i = 0; i < bufferLength; i++) {
+        const v = timeDataArray[i] / 128.0;
+        const y = (v * canvas.height) / 2;
+
+        if (i === 0) {
+          ctx.moveTo(x, y);
+        } else {
+          ctx.lineTo(x, y);
+        }
+
+        x += sliceWidth;
+      }
+
+      ctx.stroke();
+
+      // Draw frequency spectrum (background)
+      ctx.fillStyle = 'rgba(139, 92, 246, 0.1)';
+      const barWidth = canvas.width / bufferLength;
+      
+      for (let i = 0; i < bufferLength; i++) {
+        const barHeight = (dataArray[i] / 255) * canvas.height * 0.8;
+        ctx.fillRect(i * barWidth, canvas.height - barHeight, barWidth, barHeight);
+      }
+
+      // Draw active notes
+      if (activeNotes.length > 0) {
+        ctx.fillStyle = '#A855F7';
+        ctx.font = 'bold 16px JetBrains Mono, monospace';
+        ctx.textAlign = 'left';
+        
+        const noteText = activeNotes.join(', ');
+        const textWidth = ctx.measureText(noteText).width;
+        
+        // Background for notes
+        ctx.fillStyle = 'rgba(168, 85, 247, 0.2)';
+        ctx.fillRect(10, 10, textWidth + 20, 30);
+        
+        // Note text
+        ctx.fillStyle = '#E879F9';
+        ctx.fillText(noteText, 20, 30);
+      }
+
+      // Draw title
+      ctx.fillStyle = '#9CA3AF';
+      ctx.font = '12px Inter, sans-serif';
+      ctx.textAlign = 'right';
+      ctx.fillText('Waveform Visualizer', canvas.width - 10, 20);
+
+      animationRef.current = requestAnimationFrame(draw);
+    };
+
+    draw();
+
+    return () => {
+      if (animationRef.current) {
+        cancelAnimationFrame(animationRef.current);
+      }
+    };
+  }, [audioContext, analyzerNode, activeNotes]);
+
+  return (
+    <div className="mb-6">
+      <div className="bg-gray-800 rounded-lg p-2 border border-gray-600">
+        <canvas
+          ref={canvasRef}
+          width={800}
+          height={100}
+          className="w-full h-24 bg-gray-900 rounded border border-gray-700"
+          style={{ imageRendering: 'high-quality' }}
+        />
+      </div>
+    </div>
+  );
+}
 
 // Keyboard mapping for pads
 const KEY_MAP = {
@@ -33,10 +149,12 @@ export default function BasicSynth() {
   const [adsr, setAdsr] = useState(DEFAULT_ADSR);
   const [vca, setVca] = useState(0.8);
   const [activePads, setActivePads] = useState(new Set());
+  const [activeNotes, setActiveNotes] = useState([]);
 
   // Audio context and active nodes
   const audioCtxRef = useRef(null);
   const masterGainRef = useRef(null);
+  const analyzerRef = useRef(null);
 
   // Keep track of active notes (for note off / release)
   const activeNodesRef = useRef({});
@@ -46,9 +164,19 @@ export default function BasicSynth() {
     if (!audioCtxRef.current) {
       const AC = window.AudioContext || window.webkitAudioContext;
       audioCtxRef.current = new AC();
+      
+      // Create master gain node
       masterGainRef.current = audioCtxRef.current.createGain();
       masterGainRef.current.gain.value = vca;
-      masterGainRef.current.connect(audioCtxRef.current.destination);
+      
+      // Create analyzer node for visualization
+      analyzerRef.current = audioCtxRef.current.createAnalyser();
+      analyzerRef.current.fftSize = 2048;
+      analyzerRef.current.smoothingTimeConstant = 0.8;
+      
+      // Connect: masterGain -> analyzer -> destination
+      masterGainRef.current.connect(analyzerRef.current);
+      analyzerRef.current.connect(audioCtxRef.current.destination);
     }
     return () => {
       // do not close audio context automatically (let page manage it)
@@ -101,6 +229,7 @@ export default function BasicSynth() {
   function playPad(index, velocity = 1) {
     const midi = padNotes[index] + transpose;
     const freq = midiToFreq(midi);
+    const noteName = midiToNoteName(midi);
     const now = audioCtxRef.current.currentTime;
 
     // create oscillator
@@ -117,6 +246,9 @@ export default function BasicSynth() {
     osc.connect(envGain);
     envGain.connect(masterGainRef.current);
 
+    // Add to active notes
+    setActiveNotes(prev => [...prev.filter(note => note !== noteName), noteName]);
+
     // Start oscillator
     osc.start(now);
 
@@ -132,7 +264,7 @@ export default function BasicSynth() {
     envGain.gain.exponentialRampToValueAtTime(Math.max(0.0001, velocity * s), now + Math.max(0.001, a + d));
 
     // store nodes so we can trigger release on noteOff
-    activeNodesRef.current[index] = { osc, envGain, startTime: now, releaseTime: r };
+    activeNodesRef.current[index] = { osc, envGain, startTime: now, releaseTime: r, noteName };
 
     // Log parameters being sent to the hypothetical synthesis engine
     console.log("TRIGGER PAD", {
@@ -157,8 +289,12 @@ export default function BasicSynth() {
   function noteOff(index) {
     const nodes = activeNodesRef.current[index];
     if (!nodes) return;
-    const { osc, envGain, releaseTime } = nodes;
+    const { osc, envGain, releaseTime, noteName } = nodes;
     const now = audioCtxRef.current.currentTime;
+    
+    // Remove from active notes
+    setActiveNotes(prev => prev.filter(note => note !== noteName));
+    
     // schedule exponential ramp to near-zero over release
     envGain.gain.cancelScheduledValues(now);
     envGain.gain.setValueAtTime(envGain.gain.value, now);
@@ -247,8 +383,17 @@ export default function BasicSynth() {
       {/* Header */}
       <div className="bg-gray-800 border-b border-gray-700 p-6">
         <div className="text-center">
-          <h1 className="text-3xl font-bold text-white mb-2 font-mono">Basic Modular Sound Machine</h1>
+          <h1 className="text-3xl font-bold text-white mb-2 font-mono">Sols Sound Machine</h1>
         </div>
+      </div>
+
+      {/* Waveform Visualizer */}
+      <div className="border-b border-gray-700">
+        <WaveformVisualizer 
+          audioContext={audioCtxRef.current} 
+          analyzerNode={analyzerRef.current} 
+          activeNotes={activeNotes}
+        />
       </div>
 
       {/* Split Screen Layout */}
