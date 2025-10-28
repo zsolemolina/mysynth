@@ -1,4 +1,4 @@
-# MySynth - Sols Sound Machine
+# MySynth-Drums - Sols Sound Machine
 
 A modern web-based synthesizer with a 16-pad grid interface built with React, Vite, and WebAudio API.
 
@@ -30,8 +30,8 @@ A modern web-based synthesizer with a 16-pad grid interface built with React, Vi
 
 1. Clone the repository:
 ```bash
-git clone https://github.com/YOUR_USERNAME/mysynth.git
-cd mysynth
+git clone https://github.com/YOUR_USERNAME/mysynth-drums.git
+cd mysynth-drums
 ```
 
 2. Install dependencies:
@@ -73,7 +73,7 @@ npm run dev
 ## 📁 Project Structure
 
 ```
-mysynth/
+mysynth-drums/
 ├── src/
 │   ├── App.jsx           # Main application component
 │   ├── BasicSynth.jsx    # Core synthesizer logic and UI
@@ -115,7 +115,7 @@ This project is open source and available under the [MIT License](LICENSE).
 
 ---
 
-**MySynth** - Making music creation accessible through modern web technology! 🎶
+**MySynth-Drums** - Making music creation accessible through modern web technology! 🎶
 
 ## React Compiler
 

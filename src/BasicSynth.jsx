@@ -142,6 +142,15 @@ const KEY_MAP = {
 
 const PAD_KEYS = ['Q', 'W', 'E', 'R', 'A', 'S', 'D', 'F', 'U', 'I', 'O', 'P', 'H', 'J', 'K', 'L'];
 
+// Keyboard mapping for drum pads
+const DRUM_KEY_MAP = {
+  'z': 0, 'x': 1, 'c': 2, 'v': 3,
+  'b': 4, 'n': 5, 'm': 6, ',': 7
+};
+
+const DRUM_PAD_KEYS = ['Z', 'X', 'C', 'V', 'B', 'N', 'M', ','];
+const DRUM_NAMES = ['Kick', 'Snare', 'HiHat', 'Clap', 'Tom', 'Crash', 'Rim', 'Perc'];
+
 export default function BasicSynth() {
   // Global synth state
   const [waveform, setWaveform] = useState("sine"); // "sine" or "sawtooth" (SquareSaw)
@@ -150,6 +159,20 @@ export default function BasicSynth() {
   const [vca, setVca] = useState(0.8);
   const [activePads, setActivePads] = useState(new Set());
   const [activeNotes, setActiveNotes] = useState([]);
+  const [activeDrumPads, setActiveDrumPads] = useState(new Set());
+
+  // Recording state
+  const [isRecording, setIsRecording] = useState(false);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [recordedStems, setRecordedStems] = useState({});
+  const [mutedStems, setMutedStems] = useState(new Set());
+  const [loopLength, setLoopLength] = useState(4); // bars
+  const [currentBeat, setCurrentBeat] = useState(0);
+  
+  // Persistent storage state
+  const [savedRecordings, setSavedRecordings] = useState([]);
+  const [recordingName, setRecordingName] = useState('');
+  const [showSavedRecordings, setShowSavedRecordings] = useState(false);
 
   // Audio context and active nodes
   const audioCtxRef = useRef(null);
@@ -158,6 +181,235 @@ export default function BasicSynth() {
 
   // Keep track of active notes (for note off / release)
   const activeNodesRef = useRef({});
+
+  // Recording refs
+  const recordingStartTimeRef = useRef(null);
+  const recordingDataRef = useRef({});
+  const playbackIntervalRef = useRef(null);
+  const playbackStartTimeRef = useRef(null);
+  const isPlayingRef = useRef(false);
+  const isRecordingRef = useRef(false); // Immediate reference for recording state
+  const recordingTimeoutRef = useRef(null);
+
+  // LocalStorage utility functions
+  const STORAGE_KEY = 'mysynth-drums-recordings';
+  
+  const saveRecordingToStorage = (recording, name) => {
+    try {
+      // Validate recording data before saving
+      if (!recording || typeof recording !== 'object') {
+        console.error('Invalid recording data:', recording);
+        return false;
+      }
+      if (!recording.duration || recording.duration <= 0) {
+        console.error('Invalid recording duration:', recording.duration);
+        return false;
+      }
+      if (!recording.pads && !recording.drums) {
+        console.error('Recording has no pad or drum data');
+        return false;
+      }
+
+      const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
+      
+      // Count total events for validation
+      const padEvents = Object.values(recording.pads || {}).reduce((sum, events) => sum + events.length, 0);
+      const drumEvents = Object.values(recording.drums || {}).reduce((sum, events) => sum + events.length, 0);
+      const totalEvents = padEvents + drumEvents;
+
+      const newRecording = {
+        id: Date.now().toString(),
+        name: name || `Recording ${saved.length + 1}`,
+        timestamp: new Date().toISOString(),
+        data: {
+          ...recording,
+          // Ensure we have the metadata
+          metadata: {
+            ...recording.metadata,
+            totalEvents,
+            padEvents,
+            drumEvents,
+            version: '1.0'
+          }
+        }
+      };
+
+      saved.push(newRecording);
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(saved));
+      setSavedRecordings(saved);
+      
+      console.log('Recording saved to localStorage:', {
+        name: newRecording.name,
+        duration: recording.duration.toFixed(2),
+        padStems: Object.keys(recording.pads || {}).length,
+        drumStems: Object.keys(recording.drums || {}).length,
+        totalEvents,
+        size: (JSON.stringify(newRecording).length / 1024).toFixed(2) + ' KB'
+      });
+      
+      return true;
+    } catch (error) {
+      console.error('Failed to save recording:', error);
+      return false;
+    }
+  };
+
+  const loadRecordingsFromStorage = () => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
+      
+      // Validate and clean up saved recordings
+      const validRecordings = saved.filter(recording => {
+        try {
+          // Check if recording has required structure
+          if (!recording.id || !recording.data || !recording.timestamp) {
+            console.warn('Removing invalid recording (missing required fields):', recording);
+            return false;
+          }
+          
+          // Check if recording data has proper structure
+          const data = recording.data;
+          if (typeof data.duration !== 'number' || data.duration <= 0) {
+            console.warn('Removing recording with invalid duration:', recording.name);
+            return false;
+          }
+          
+          // Ensure pads and drums are objects
+          if (data.pads && typeof data.pads !== 'object') {
+            console.warn('Removing recording with invalid pads data:', recording.name);
+            return false;
+          }
+          if (data.drums && typeof data.drums !== 'object') {
+            console.warn('Removing recording with invalid drums data:', recording.name);
+            return false;
+          }
+          
+          return true;
+        } catch (validationError) {
+          console.warn('Removing corrupted recording:', recording.name, validationError);
+          return false;
+        }
+      });
+      
+      // If we filtered out any recordings, update localStorage
+      if (validRecordings.length !== saved.length) {
+        console.log(`Cleaned up ${saved.length - validRecordings.length} corrupted recordings`);
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(validRecordings));
+      }
+      
+      setSavedRecordings(validRecordings);
+      console.log(`Loaded ${validRecordings.length} valid recordings from storage`);
+      
+      return validRecordings;
+    } catch (error) {
+      console.error('Failed to load recordings, clearing storage:', error);
+      localStorage.removeItem(STORAGE_KEY);
+      setSavedRecordings([]);
+      return [];
+    }
+  };
+
+  const deleteRecordingFromStorage = (id) => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
+      const filtered = saved.filter(recording => recording.id !== id);
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(filtered));
+      setSavedRecordings(filtered);
+      console.log('Recording deleted from localStorage');
+      return true;
+    } catch (error) {
+      console.error('Failed to delete recording:', error);
+      return false;
+    }
+  };
+
+  const loadRecording = (recordingData) => {
+    try {
+      // Validate recording data before loading
+      if (!recordingData || typeof recordingData !== 'object') {
+        console.error('Invalid recording data to load:', recordingData);
+        return false;
+      }
+
+      // Ensure required fields exist
+      const validatedData = {
+        duration: recordingData.duration || 0,
+        pads: recordingData.pads || {},
+        drums: recordingData.drums || {},
+        metadata: recordingData.metadata || {}
+      };
+
+      // Count events for logging
+      const padStems = Object.keys(validatedData.pads);
+      const drumStems = Object.keys(validatedData.drums);
+      const totalPadEvents = padStems.reduce((sum, key) => sum + (validatedData.pads[key]?.length || 0), 0);
+      const totalDrumEvents = drumStems.reduce((sum, key) => sum + (validatedData.drums[key]?.length || 0), 0);
+
+      setRecordedStems(validatedData);
+      setMutedStems(new Set());
+      
+      console.log('Recording loaded successfully:', {
+        duration: validatedData.duration.toFixed(2),
+        padStems: padStems.length,
+        drumStems: drumStems.length,
+        totalPadEvents,
+        totalDrumEvents,
+        totalEvents: totalPadEvents + totalDrumEvents,
+        padDetails: padStems.map(key => `${key}: ${validatedData.pads[key]?.length || 0} events`),
+        drumDetails: drumStems.map(key => `${key}: ${validatedData.drums[key]?.length || 0} events`)
+      });
+
+      if (totalPadEvents === 0 && totalDrumEvents === 0) {
+        console.warn('Loaded recording has no events - this may be an empty recording');
+      }
+
+      return true;
+    } catch (error) {
+      console.error('Failed to load recording:', error);
+      return false;
+    }
+  };
+
+  const exportRecordingAsJSON = (recording, name) => {
+    try {
+      const dataStr = JSON.stringify(recording, null, 2);
+      const dataBlob = new Blob([dataStr], { type: 'application/json' });
+      const url = URL.createObjectURL(dataBlob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `${name || 'recording'}.json`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+      console.log('Recording exported as JSON');
+    } catch (error) {
+      console.error('Failed to export recording:', error);
+    }
+  };
+
+  const importRecordingFromJSON = (event) => {
+    const file = event.target.files[0];
+    if (!file) return;
+
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      try {
+        const importedData = JSON.parse(e.target.result);
+        if (importedData.duration && (importedData.pads || importedData.drums)) {
+          setRecordedStems(importedData);
+          setMutedStems(new Set());
+          console.log('Recording imported successfully');
+        } else {
+          console.error('Invalid recording format');
+        }
+      } catch (error) {
+        console.error('Failed to import recording:', error);
+      }
+    };
+    reader.readAsText(file);
+    event.target.value = ''; // Reset file input
+  };
 
   useEffect(() => {
     // lazy init AudioContext on mount
@@ -178,6 +430,10 @@ export default function BasicSynth() {
       masterGainRef.current.connect(analyzerRef.current);
       analyzerRef.current.connect(audioCtxRef.current.destination);
     }
+    
+    // Load saved recordings from localStorage
+    loadRecordingsFromStorage();
+    
     return () => {
       // do not close audio context automatically (let page manage it)
     };
@@ -192,12 +448,40 @@ export default function BasicSynth() {
   useEffect(() => {
     const handleKeyDown = (e) => {
       const key = e.key.toLowerCase();
+      
+      // Check for Shift + R combination to start recording
+      if (e.shiftKey && key === 'r' && !e.repeat) {
+        e.preventDefault(); // Prevent any default browser behavior
+        if (!audioCtxRef.current) return;
+        if (audioCtxRef.current.state === "suspended") audioCtxRef.current.resume();
+        startRecording();
+        console.log('🎹 Recording started via keyboard shortcut (Shift + R)');
+        return;
+      }
+      
       if (KEY_MAP.hasOwnProperty(key) && !e.repeat) {
         const padIndex = KEY_MAP[key];
         if (!audioCtxRef.current) return;
         if (audioCtxRef.current.state === "suspended") audioCtxRef.current.resume();
         setActivePads(prev => new Set(prev).add(padIndex));
         playPad(padIndex, 1);
+      }
+
+      // Drum pad triggers
+      if (DRUM_KEY_MAP.hasOwnProperty(key) && !e.repeat) {
+        const drumIndex = DRUM_KEY_MAP[key];
+        if (!audioCtxRef.current) return;
+        if (audioCtxRef.current.state === "suspended") audioCtxRef.current.resume();
+        setActiveDrumPads(prev => new Set(prev).add(drumIndex));
+        playDrum(drumIndex);
+        // Clear active state after a short delay
+        setTimeout(() => {
+          setActiveDrumPads(prev => {
+            const newSet = new Set(prev);
+            newSet.delete(drumIndex);
+            return newSet;
+          });
+        }, 100);
       }
     };
 
@@ -226,7 +510,343 @@ export default function BasicSynth() {
   // Pad layout: 4x4, map to a small range of MIDI notes starting at C4 (60)
   const padNotes = Array.from({ length: 16 }, (_, i) => 60 + i); // 60..75
 
+  // Recording functions
+  function startRecording() {
+    if (!audioCtxRef.current) {
+      console.error('Cannot start recording: AudioContext not initialized');
+      return;
+    }
+
+    const bpm = 120;
+    const beatsPerBar = 4;
+    const totalBeats = loopLength * beatsPerBar;
+    const loopDuration = (60 / bpm) * totalBeats; // in seconds
+
+    // Clear any existing timeout
+    if (recordingTimeoutRef.current) {
+      clearTimeout(recordingTimeoutRef.current);
+    }
+
+    recordingStartTimeRef.current = audioCtxRef.current.currentTime;
+    recordingDataRef.current = {
+      pads: {},    // synth pads
+      drums: {}    // drum pads
+    };
+    setIsRecording(true);
+    isRecordingRef.current = true; // Set immediate reference
+    setRecordedStems({});
+
+    // Auto-stop recording after loop length
+    recordingTimeoutRef.current = setTimeout(() => {
+      stopRecording();
+    }, loopDuration * 1000);
+
+    console.log(`🔴 Recording started at ${recordingStartTimeRef.current.toFixed(3)}s - Loop length: ${loopLength} bars (${loopDuration.toFixed(2)}s)`);
+    console.log('🔴 Recording data structure initialized:', recordingDataRef.current);
+    console.log('🔴 isRecording state and ref set to:', true);
+  }
+
+  function stopRecording() {
+    if (recordingTimeoutRef.current) {
+      clearTimeout(recordingTimeoutRef.current);
+      recordingTimeoutRef.current = null;
+    }
+
+    console.log('🛑 stopRecording called, current isRecording state:', isRecording, 'ref:', isRecordingRef.current);
+    setIsRecording(false);
+    isRecordingRef.current = false; // Set immediate reference
+    
+    if (!recordingStartTimeRef.current || !audioCtxRef.current) {
+      console.error('🛑 Recording stop failed: missing recording context');
+      return;
+    }
+
+    const recordingEndTime = audioCtxRef.current.currentTime;
+    const recordingDuration = recordingEndTime - recordingStartTimeRef.current;
+
+    // Ensure data structure exists
+    if (!recordingDataRef.current) {
+      recordingDataRef.current = { pads: {}, drums: {} };
+    }
+    if (!recordingDataRef.current.pads) {
+      recordingDataRef.current.pads = {};
+    }
+    if (!recordingDataRef.current.drums) {
+      recordingDataRef.current.drums = {};
+    }
+
+    // Count events for detailed logging
+    const padStems = Object.keys(recordingDataRef.current.pads);
+    const drumStems = Object.keys(recordingDataRef.current.drums);
+    const totalPadEvents = padStems.reduce((sum, key) => sum + recordingDataRef.current.pads[key].length, 0);
+    const totalDrumEvents = drumStems.reduce((sum, key) => sum + recordingDataRef.current.drums[key].length, 0);
+
+    // Save recorded data to stems
+    const newRecording = {
+      duration: recordingDuration,
+      pads: { ...recordingDataRef.current.pads }, // Deep copy to prevent reference issues
+      drums: { ...recordingDataRef.current.drums },
+      metadata: {
+        recordedAt: new Date().toISOString(),
+        totalEvents: totalPadEvents + totalDrumEvents,
+        padStems: padStems.length,
+        drumStems: drumStems.length
+      }
+    };
+    
+    setRecordedStems(newRecording);
+
+    // Auto-save to localStorage
+    const name = recordingName.trim() || `Recording ${new Date().toLocaleTimeString()}`;
+    const saveSuccess = saveRecordingToStorage(newRecording, name);
+    setRecordingName(''); // Clear the name input
+
+    console.log('Recording stopped', {
+      duration: recordingDuration.toFixed(2),
+      padStems: padStems.length,
+      drumStems: drumStems.length,
+      totalPadEvents,
+      totalDrumEvents,
+      saveSuccess,
+      padDetails: padStems.map(key => `${key}: ${recordingDataRef.current.pads[key].length} events`),
+      drumDetails: drumStems.map(key => `${key}: ${recordingDataRef.current.drums[key].length} events`)
+    });
+
+    // Validate that we have some recorded data
+    if (totalPadEvents === 0 && totalDrumEvents === 0) {
+      console.warn('Recording completed but no events were captured!');
+    }
+  }
+
+  function recordPadEvent(padIndex, velocity) {
+    console.log(`📝 recordPadEvent called: padIndex=${padIndex}, velocity=${velocity}, isRecording=${isRecording}, isRecordingRef=${isRecordingRef.current}`);
+    if (!isRecordingRef.current) {
+      console.log('❌ Recording not active (ref check), skipping pad event');
+      return;
+    }
+    if (!recordingStartTimeRef.current || !audioCtxRef.current) {
+      console.warn('❌ Recording not properly initialized');
+      return;
+    }
+
+    const relativeTime = audioCtxRef.current.currentTime - recordingStartTimeRef.current;
+    const stemKey = `pad_${padIndex}`;
+
+    // Ensure pads object exists
+    if (!recordingDataRef.current.pads) {
+      recordingDataRef.current.pads = {};
+    }
+    if (!recordingDataRef.current.pads[stemKey]) {
+      recordingDataRef.current.pads[stemKey] = [];
+    }
+
+    const event = {
+      time: relativeTime,
+      velocity: Math.max(0, Math.min(1, velocity)), // Clamp velocity between 0-1
+      padIndex
+    };
+
+    recordingDataRef.current.pads[stemKey].push(event);
+    console.log(`Recorded pad event: ${stemKey} at ${relativeTime.toFixed(3)}s, velocity: ${velocity.toFixed(3)}`);
+  }
+
+  function recordDrumEvent(drumIndex) {
+    console.log(`📝 recordDrumEvent called: drumIndex=${drumIndex}, isRecording=${isRecording}, isRecordingRef=${isRecordingRef.current}`);
+    if (!isRecordingRef.current) {
+      console.log('❌ Recording not active (ref check), skipping drum event');
+      return;
+    }
+    if (!recordingStartTimeRef.current || !audioCtxRef.current) {
+      console.warn('❌ Recording not properly initialized');
+      return;
+    }
+
+    const relativeTime = audioCtxRef.current.currentTime - recordingStartTimeRef.current;
+    const stemKey = `drum_${drumIndex}`;
+    const drumName = DRUM_NAMES[drumIndex] || `Drum${drumIndex}`;
+
+    // Ensure drums object exists
+    if (!recordingDataRef.current.drums) {
+      recordingDataRef.current.drums = {};
+    }
+    if (!recordingDataRef.current.drums[stemKey]) {
+      recordingDataRef.current.drums[stemKey] = [];
+    }
+
+    const event = {
+      time: relativeTime,
+      drumIndex,
+      drumName
+    };
+
+    recordingDataRef.current.drums[stemKey].push(event);
+    console.log(`Recorded drum event: ${drumName} (${stemKey}) at ${relativeTime.toFixed(3)}s`);
+  }
+
+  function startPlayback() {
+    if (!recordedStems || !recordedStems.duration) {
+      console.warn('Cannot start playback: no recorded stems or duration');
+      return;
+    }
+
+    if (!audioCtxRef.current) {
+      console.error('Cannot start playback: AudioContext not initialized');
+      return;
+    }
+
+    setIsPlaying(true);
+    isPlayingRef.current = true;
+    playbackStartTimeRef.current = audioCtxRef.current.currentTime;
+
+    const loopDuration = recordedStems.duration;
+
+    // Count events for validation
+    const padStems = Object.keys(recordedStems.pads || {});
+    const drumStems = Object.keys(recordedStems.drums || {});
+    const totalPadEvents = padStems.reduce((sum, key) => sum + (recordedStems.pads[key]?.length || 0), 0);
+    const totalDrumEvents = drumStems.reduce((sum, key) => sum + (recordedStems.drums[key]?.length || 0), 0);
+
+    function scheduleLoop() {
+      if (!isPlayingRef.current) return;
+
+      const now = audioCtxRef.current.currentTime;
+      const loopStartTime = now;
+      let scheduledPadEvents = 0;
+      let scheduledDrumEvents = 0;
+
+      // Schedule pad events
+      Object.entries(recordedStems.pads || {}).forEach(([stemKey, events]) => {
+        if (mutedStems.has(stemKey)) return;
+        if (!Array.isArray(events)) {
+          console.warn(`Invalid pad events for ${stemKey}:`, events);
+          return;
+        }
+
+        events.forEach(event => {
+          if (!event || typeof event.time !== 'number' || typeof event.padIndex !== 'number') {
+            console.warn(`Invalid pad event in ${stemKey}:`, event);
+            return;
+          }
+          const scheduleTime = loopStartTime + event.time;
+          schedulePlayPad(event.padIndex, event.velocity || 1, scheduleTime);
+          scheduledPadEvents++;
+        });
+      });
+
+      // Schedule drum events
+      Object.entries(recordedStems.drums || {}).forEach(([stemKey, events]) => {
+        if (mutedStems.has(stemKey)) return;
+        if (!Array.isArray(events)) {
+          console.warn(`Invalid drum events for ${stemKey}:`, events);
+          return;
+        }
+
+        events.forEach(event => {
+          if (!event || typeof event.time !== 'number' || typeof event.drumIndex !== 'number') {
+            console.warn(`Invalid drum event in ${stemKey}:`, event);
+            return;
+          }
+          const scheduleTime = loopStartTime + event.time;
+          schedulePlayDrum(event.drumIndex, scheduleTime);
+          scheduledDrumEvents++;
+        });
+      });
+
+      console.log(`Loop scheduled: ${scheduledPadEvents} pad events, ${scheduledDrumEvents} drum events`);
+
+      // Schedule next loop
+      playbackIntervalRef.current = setTimeout(scheduleLoop, loopDuration * 1000);
+    }
+
+    scheduleLoop();
+    console.log('Playback started:', {
+      duration: loopDuration.toFixed(2),
+      padStems: padStems.length,
+      drumStems: drumStems.length,
+      totalPadEvents,
+      totalDrumEvents,
+      mutedStems: Array.from(mutedStems)
+    });
+  }
+
+  function stopPlayback() {
+    setIsPlaying(false);
+    isPlayingRef.current = false;
+    if (playbackIntervalRef.current) {
+      clearTimeout(playbackIntervalRef.current);
+      playbackIntervalRef.current = null;
+    }
+    console.log('Playback stopped');
+  }
+
+  function clearRecording() {
+    stopPlayback();
+    setRecordedStems({});
+    recordingDataRef.current = { pads: {}, drums: {} };
+    setMutedStems(new Set());
+    isRecordingRef.current = false; // Ensure recording ref is also cleared
+    console.log('Recording cleared');
+  }
+
+  function toggleStemMute(stemKey) {
+    setMutedStems(prev => {
+      const newSet = new Set(prev);
+      if (newSet.has(stemKey)) {
+        newSet.delete(stemKey);
+      } else {
+        newSet.add(stemKey);
+      }
+      return newSet;
+    });
+  }
+
+  function schedulePlayPad(index, velocity, time) {
+    const midi = padNotes[index] + transpose;
+    const freq = midiToFreq(midi);
+
+    const osc = audioCtxRef.current.createOscillator();
+    osc.type = waveform === "sine" ? "sine" : "sawtooth";
+    osc.frequency.setValueAtTime(freq, time);
+
+    const envGain = audioCtxRef.current.createGain();
+    envGain.gain.setValueAtTime(0.0001, time);
+
+    osc.connect(envGain);
+    envGain.connect(masterGainRef.current);
+
+    osc.start(time);
+
+    const a = Math.max(0, adsr.attack);
+    const d = Math.max(0, adsr.decay);
+    const s = Math.min(Math.max(0, adsr.sustain), 1);
+    const r = Math.max(0, adsr.release);
+
+    envGain.gain.exponentialRampToValueAtTime(Math.max(0.0001, velocity), time + Math.max(0.001, a));
+    envGain.gain.exponentialRampToValueAtTime(Math.max(0.0001, velocity * s), time + Math.max(0.001, a + d));
+
+    const noteLength = 0.3;
+    envGain.gain.setValueAtTime(envGain.gain.value, time + noteLength);
+    envGain.gain.exponentialRampToValueAtTime(0.0001, time + noteLength + Math.max(0.01, r));
+
+    osc.stop(time + noteLength + r + 0.05);
+  }
+
+  function schedulePlayDrum(drumIndex, time) {
+    switch(drumIndex) {
+      case 0: playKickScheduled(time); break;
+      case 1: playSnareScheduled(time); break;
+      case 2: playHiHatScheduled(time); break;
+      case 3: playClapScheduled(time); break;
+      case 4: playTomScheduled(time); break;
+      case 5: playCrashScheduled(time); break;
+      case 6: playRimScheduled(time); break;
+      case 7: playPercScheduled(time); break;
+    }
+  }
+
   function playPad(index, velocity = 1) {
+    console.log(`🎹 playPad called: index=${index}, velocity=${velocity}, isRecording=${isRecording}`);
+    recordPadEvent(index, velocity);
     const midi = padNotes[index] + transpose;
     const freq = midiToFreq(midi);
     const noteName = midiToNoteName(midi);
@@ -311,6 +931,382 @@ export default function BasicSynth() {
     delete activeNodesRef.current[index];
   }
 
+  // Drum synthesis functions
+  function playDrum(drumIndex) {
+    console.log(`🥁 playDrum called: drumIndex=${drumIndex}, drumName=${DRUM_NAMES[drumIndex]}, isRecording=${isRecording}`);
+    recordDrumEvent(drumIndex);
+    const now = audioCtxRef.current.currentTime;
+    const drumName = DRUM_NAMES[drumIndex];
+
+    switch(drumIndex) {
+      case 0: // Kick
+        playKick(now);
+        break;
+      case 1: // Snare
+        playSnare(now);
+        break;
+      case 2: // HiHat
+        playHiHat(now);
+        break;
+      case 3: // Clap
+        playClap(now);
+        break;
+      case 4: // Tom
+        playTom(now);
+        break;
+      case 5: // Crash
+        playCrash(now);
+        break;
+      case 6: // Rim
+        playRim(now);
+        break;
+      case 7: // Perc
+        playPerc(now);
+        break;
+    }
+
+    console.log("TRIGGER DRUM", { drumIndex, drumName });
+  }
+
+  // Scheduled drum functions for playback
+  function playKickScheduled(time) {
+    const osc = audioCtxRef.current.createOscillator();
+    const gain = audioCtxRef.current.createGain();
+    osc.frequency.setValueAtTime(150, time);
+    osc.frequency.exponentialRampToValueAtTime(0.01, time + 0.5);
+    gain.gain.setValueAtTime(1, time);
+    gain.gain.exponentialRampToValueAtTime(0.01, time + 0.5);
+    osc.connect(gain);
+    gain.connect(masterGainRef.current);
+    osc.start(time);
+    osc.stop(time + 0.5);
+  }
+
+  function playSnareScheduled(time) {
+    const noiseBuffer = audioCtxRef.current.createBuffer(1, audioCtxRef.current.sampleRate * 0.2, audioCtxRef.current.sampleRate);
+    const output = noiseBuffer.getChannelData(0);
+    for (let i = 0; i < noiseBuffer.length; i++) {
+      output[i] = Math.random() * 2 - 1;
+    }
+    const noise = audioCtxRef.current.createBufferSource();
+    noise.buffer = noiseBuffer;
+    const noiseFilter = audioCtxRef.current.createBiquadFilter();
+    noiseFilter.type = 'highpass';
+    noiseFilter.frequency.value = 1000;
+    const noiseGain = audioCtxRef.current.createGain();
+    noiseGain.gain.setValueAtTime(1, time);
+    noiseGain.gain.exponentialRampToValueAtTime(0.01, time + 0.2);
+    noise.connect(noiseFilter);
+    noiseFilter.connect(noiseGain);
+    noiseGain.connect(masterGainRef.current);
+    const osc = audioCtxRef.current.createOscillator();
+    const oscGain = audioCtxRef.current.createGain();
+    osc.frequency.value = 180;
+    oscGain.gain.setValueAtTime(0.7, time);
+    oscGain.gain.exponentialRampToValueAtTime(0.01, time + 0.1);
+    osc.connect(oscGain);
+    oscGain.connect(masterGainRef.current);
+    noise.start(time);
+    osc.start(time);
+    noise.stop(time + 0.2);
+    osc.stop(time + 0.1);
+  }
+
+  function playHiHatScheduled(time) {
+    const noiseBuffer = audioCtxRef.current.createBuffer(1, audioCtxRef.current.sampleRate * 0.1, audioCtxRef.current.sampleRate);
+    const output = noiseBuffer.getChannelData(0);
+    for (let i = 0; i < noiseBuffer.length; i++) {
+      output[i] = Math.random() * 2 - 1;
+    }
+    const noise = audioCtxRef.current.createBufferSource();
+    noise.buffer = noiseBuffer;
+    const filter = audioCtxRef.current.createBiquadFilter();
+    filter.type = 'highpass';
+    filter.frequency.value = 7000;
+    const gain = audioCtxRef.current.createGain();
+    gain.gain.setValueAtTime(0.3, time);
+    gain.gain.exponentialRampToValueAtTime(0.01, time + 0.05);
+    noise.connect(filter);
+    filter.connect(gain);
+    gain.connect(masterGainRef.current);
+    noise.start(time);
+    noise.stop(time + 0.1);
+  }
+
+  function playClapScheduled(time) {
+    const noiseBuffer = audioCtxRef.current.createBuffer(1, audioCtxRef.current.sampleRate * 0.15, audioCtxRef.current.sampleRate);
+    const output = noiseBuffer.getChannelData(0);
+    for (let i = 0; i < noiseBuffer.length; i++) {
+      output[i] = Math.random() * 2 - 1;
+    }
+    const noise = audioCtxRef.current.createBufferSource();
+    noise.buffer = noiseBuffer;
+    const filter = audioCtxRef.current.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.value = 1500;
+    const gain = audioCtxRef.current.createGain();
+    gain.gain.setValueAtTime(0.8, time);
+    gain.gain.setValueAtTime(0.8, time + 0.03);
+    gain.gain.exponentialRampToValueAtTime(0.01, time + 0.15);
+    noise.connect(filter);
+    filter.connect(gain);
+    gain.connect(masterGainRef.current);
+    noise.start(time);
+    noise.stop(time + 0.15);
+  }
+
+  function playTomScheduled(time) {
+    const osc = audioCtxRef.current.createOscillator();
+    const gain = audioCtxRef.current.createGain();
+    osc.frequency.setValueAtTime(220, time);
+    osc.frequency.exponentialRampToValueAtTime(50, time + 0.3);
+    gain.gain.setValueAtTime(0.8, time);
+    gain.gain.exponentialRampToValueAtTime(0.01, time + 0.3);
+    osc.connect(gain);
+    gain.connect(masterGainRef.current);
+    osc.start(time);
+    osc.stop(time + 0.3);
+  }
+
+  function playCrashScheduled(time) {
+    const noiseBuffer = audioCtxRef.current.createBuffer(1, audioCtxRef.current.sampleRate * 1.5, audioCtxRef.current.sampleRate);
+    const output = noiseBuffer.getChannelData(0);
+    for (let i = 0; i < noiseBuffer.length; i++) {
+      output[i] = Math.random() * 2 - 1;
+    }
+    const noise = audioCtxRef.current.createBufferSource();
+    noise.buffer = noiseBuffer;
+    const filter = audioCtxRef.current.createBiquadFilter();
+    filter.type = 'highpass';
+    filter.frequency.value = 4000;
+    const gain = audioCtxRef.current.createGain();
+    gain.gain.setValueAtTime(0.5, time);
+    gain.gain.exponentialRampToValueAtTime(0.01, time + 1.5);
+    noise.connect(filter);
+    filter.connect(gain);
+    gain.connect(masterGainRef.current);
+    noise.start(time);
+    noise.stop(time + 1.5);
+  }
+
+  function playRimScheduled(time) {
+    const osc1 = audioCtxRef.current.createOscillator();
+    const osc2 = audioCtxRef.current.createOscillator();
+    const gain = audioCtxRef.current.createGain();
+    osc1.frequency.value = 400;
+    osc2.frequency.value = 1200;
+    gain.gain.setValueAtTime(0.5, time);
+    gain.gain.exponentialRampToValueAtTime(0.01, time + 0.05);
+    osc1.connect(gain);
+    osc2.connect(gain);
+    gain.connect(masterGainRef.current);
+    osc1.start(time);
+    osc2.start(time);
+    osc1.stop(time + 0.05);
+    osc2.stop(time + 0.05);
+  }
+
+  function playPercScheduled(time) {
+    const osc = audioCtxRef.current.createOscillator();
+    const gain = audioCtxRef.current.createGain();
+    osc.frequency.setValueAtTime(800, time);
+    osc.frequency.exponentialRampToValueAtTime(400, time + 0.1);
+    gain.gain.setValueAtTime(0.6, time);
+    gain.gain.exponentialRampToValueAtTime(0.01, time + 0.1);
+    osc.connect(gain);
+    gain.connect(masterGainRef.current);
+    osc.start(time);
+    osc.stop(time + 0.1);
+  }
+
+  function playKick(time) {
+    const osc = audioCtxRef.current.createOscillator();
+    const gain = audioCtxRef.current.createGain();
+
+    osc.frequency.setValueAtTime(150, time);
+    osc.frequency.exponentialRampToValueAtTime(0.01, time + 0.5);
+
+    gain.gain.setValueAtTime(1, time);
+    gain.gain.exponentialRampToValueAtTime(0.01, time + 0.5);
+
+    osc.connect(gain);
+    gain.connect(masterGainRef.current);
+
+    osc.start(time);
+    osc.stop(time + 0.5);
+  }
+
+  function playSnare(time) {
+    const noiseBuffer = audioCtxRef.current.createBuffer(1, audioCtxRef.current.sampleRate * 0.2, audioCtxRef.current.sampleRate);
+    const output = noiseBuffer.getChannelData(0);
+    for (let i = 0; i < noiseBuffer.length; i++) {
+      output[i] = Math.random() * 2 - 1;
+    }
+
+    const noise = audioCtxRef.current.createBufferSource();
+    noise.buffer = noiseBuffer;
+
+    const noiseFilter = audioCtxRef.current.createBiquadFilter();
+    noiseFilter.type = 'highpass';
+    noiseFilter.frequency.value = 1000;
+
+    const noiseGain = audioCtxRef.current.createGain();
+    noiseGain.gain.setValueAtTime(1, time);
+    noiseGain.gain.exponentialRampToValueAtTime(0.01, time + 0.2);
+
+    noise.connect(noiseFilter);
+    noiseFilter.connect(noiseGain);
+    noiseGain.connect(masterGainRef.current);
+
+    const osc = audioCtxRef.current.createOscillator();
+    const oscGain = audioCtxRef.current.createGain();
+    osc.frequency.value = 180;
+    oscGain.gain.setValueAtTime(0.7, time);
+    oscGain.gain.exponentialRampToValueAtTime(0.01, time + 0.1);
+
+    osc.connect(oscGain);
+    oscGain.connect(masterGainRef.current);
+
+    noise.start(time);
+    osc.start(time);
+    noise.stop(time + 0.2);
+    osc.stop(time + 0.1);
+  }
+
+  function playHiHat(time) {
+    const noiseBuffer = audioCtxRef.current.createBuffer(1, audioCtxRef.current.sampleRate * 0.1, audioCtxRef.current.sampleRate);
+    const output = noiseBuffer.getChannelData(0);
+    for (let i = 0; i < noiseBuffer.length; i++) {
+      output[i] = Math.random() * 2 - 1;
+    }
+
+    const noise = audioCtxRef.current.createBufferSource();
+    noise.buffer = noiseBuffer;
+
+    const filter = audioCtxRef.current.createBiquadFilter();
+    filter.type = 'highpass';
+    filter.frequency.value = 7000;
+
+    const gain = audioCtxRef.current.createGain();
+    gain.gain.setValueAtTime(0.3, time);
+    gain.gain.exponentialRampToValueAtTime(0.01, time + 0.05);
+
+    noise.connect(filter);
+    filter.connect(gain);
+    gain.connect(masterGainRef.current);
+
+    noise.start(time);
+    noise.stop(time + 0.1);
+  }
+
+  function playClap(time) {
+    const noiseBuffer = audioCtxRef.current.createBuffer(1, audioCtxRef.current.sampleRate * 0.15, audioCtxRef.current.sampleRate);
+    const output = noiseBuffer.getChannelData(0);
+    for (let i = 0; i < noiseBuffer.length; i++) {
+      output[i] = Math.random() * 2 - 1;
+    }
+
+    const noise = audioCtxRef.current.createBufferSource();
+    noise.buffer = noiseBuffer;
+
+    const filter = audioCtxRef.current.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.value = 1500;
+
+    const gain = audioCtxRef.current.createGain();
+    gain.gain.setValueAtTime(0.8, time);
+    gain.gain.setValueAtTime(0.8, time + 0.03);
+    gain.gain.exponentialRampToValueAtTime(0.01, time + 0.15);
+
+    noise.connect(filter);
+    filter.connect(gain);
+    gain.connect(masterGainRef.current);
+
+    noise.start(time);
+    noise.stop(time + 0.15);
+  }
+
+  function playTom(time) {
+    const osc = audioCtxRef.current.createOscillator();
+    const gain = audioCtxRef.current.createGain();
+
+    osc.frequency.setValueAtTime(220, time);
+    osc.frequency.exponentialRampToValueAtTime(50, time + 0.3);
+
+    gain.gain.setValueAtTime(0.8, time);
+    gain.gain.exponentialRampToValueAtTime(0.01, time + 0.3);
+
+    osc.connect(gain);
+    gain.connect(masterGainRef.current);
+
+    osc.start(time);
+    osc.stop(time + 0.3);
+  }
+
+  function playCrash(time) {
+    const noiseBuffer = audioCtxRef.current.createBuffer(1, audioCtxRef.current.sampleRate * 1.5, audioCtxRef.current.sampleRate);
+    const output = noiseBuffer.getChannelData(0);
+    for (let i = 0; i < noiseBuffer.length; i++) {
+      output[i] = Math.random() * 2 - 1;
+    }
+
+    const noise = audioCtxRef.current.createBufferSource();
+    noise.buffer = noiseBuffer;
+
+    const filter = audioCtxRef.current.createBiquadFilter();
+    filter.type = 'highpass';
+    filter.frequency.value = 4000;
+
+    const gain = audioCtxRef.current.createGain();
+    gain.gain.setValueAtTime(0.5, time);
+    gain.gain.exponentialRampToValueAtTime(0.01, time + 1.5);
+
+    noise.connect(filter);
+    filter.connect(gain);
+    gain.connect(masterGainRef.current);
+
+    noise.start(time);
+    noise.stop(time + 1.5);
+  }
+
+  function playRim(time) {
+    const osc1 = audioCtxRef.current.createOscillator();
+    const osc2 = audioCtxRef.current.createOscillator();
+    const gain = audioCtxRef.current.createGain();
+
+    osc1.frequency.value = 400;
+    osc2.frequency.value = 1200;
+
+    gain.gain.setValueAtTime(0.5, time);
+    gain.gain.exponentialRampToValueAtTime(0.01, time + 0.05);
+
+    osc1.connect(gain);
+    osc2.connect(gain);
+    gain.connect(masterGainRef.current);
+
+    osc1.start(time);
+    osc2.start(time);
+    osc1.stop(time + 0.05);
+    osc2.stop(time + 0.05);
+  }
+
+  function playPerc(time) {
+    const osc = audioCtxRef.current.createOscillator();
+    const gain = audioCtxRef.current.createGain();
+
+    osc.frequency.setValueAtTime(800, time);
+    osc.frequency.exponentialRampToValueAtTime(400, time + 0.1);
+
+    gain.gain.setValueAtTime(0.6, time);
+    gain.gain.exponentialRampToValueAtTime(0.01, time + 0.1);
+
+    osc.connect(gain);
+    gain.connect(masterGainRef.current);
+
+    osc.start(time);
+    osc.stop(time + 0.1);
+  }
+
   // UI components
   function Pad({ index }) {
     const isActive = activePads.has(index);
@@ -378,6 +1374,59 @@ export default function BasicSynth() {
     );
   }
 
+  function DrumPad({ index }) {
+    const isActive = activeDrumPads.has(index);
+
+    return (
+      <button
+        onMouseDown={() => {
+          if (audioCtxRef.current.state === "suspended") audioCtxRef.current.resume();
+          setActiveDrumPads(prev => new Set(prev).add(index));
+          playDrum(index);
+          setTimeout(() => {
+            setActiveDrumPads(prev => {
+              const newSet = new Set(prev);
+              newSet.delete(index);
+              return newSet;
+            });
+          }, 100);
+        }}
+        onTouchStart={(e) => {
+          e.preventDefault();
+          if (audioCtxRef.current.state === "suspended") audioCtxRef.current.resume();
+          setActiveDrumPads(prev => new Set(prev).add(index));
+          playDrum(index);
+          setTimeout(() => {
+            setActiveDrumPads(prev => {
+              const newSet = new Set(prev);
+              newSet.delete(index);
+              return newSet;
+            });
+          }, 100);
+        }}
+        className="flex flex-col items-center justify-center select-none transition-all duration-200 font-mono text-white"
+        style={{
+          height: 100,
+          width: 100,
+          borderRadius: '4px',
+          background: isActive
+            ? 'linear-gradient(140deg, #FB8C52 0%, #F59E0B 100%)'
+            : '#6B4B3B',
+          border: isActive ? '1px solid #FB8C52' : '1px solid #78350F',
+          transform: isActive ? 'scale(0.95)' : 'scale(1)',
+          boxShadow: isActive ? '0 4px 12px rgba(251, 140, 82, 0.3)' : '0 2px 4px rgba(0, 0, 0, 0.1)'
+        }}
+      >
+        <div className="text-sm font-semibold mb-1 text-white">
+          {DRUM_NAMES[index]}
+        </div>
+        <div className="text-xs text-white opacity-90">
+          {DRUM_PAD_KEYS[index]}
+        </div>
+      </button>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-gray-900 text-white font-sans">
       {/* Header */}
@@ -413,12 +1462,24 @@ export default function BasicSynth() {
           </div>
 
           {/* Pads 9-16 */}
-          <div className="p-8">
+          <div className="p-8 border-b border-gray-700">
             <h2 className="text-xl font-semibold text-white mb-6 text-center font-mono">Pads 9-16</h2>
             <div className="flex justify-center">
               <div className="grid grid-cols-4" style={{ gap: '8px' }}>
                 {Array.from({ length: 8 }, (_, i) => (
                   <Pad key={i + 8} index={i + 8} />
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {/* Drum Pads */}
+          <div className="p-8">
+            <h2 className="text-xl font-semibold text-white mb-6 text-center font-mono">Drum Pads</h2>
+            <div className="flex justify-center">
+              <div className="grid grid-cols-4" style={{ gap: '8px' }}>
+                {Array.from({ length: 8 }, (_, i) => (
+                  <DrumPad key={i} index={i} />
                 ))}
               </div>
             </div>
@@ -545,13 +1606,270 @@ export default function BasicSynth() {
             />
           </div>
 
+          {/* Loop Recorder */}
+          <div className="mb-8 border-t border-gray-700 pt-8">
+            <h3 className="text-lg font-medium text-white mb-6 font-mono">Loop Recorder</h3>
+
+            {/* Loop Length */}
+            <div className="mb-4">
+              <div className="flex justify-between items-center mb-3">
+                <label className="text-white font-mono">Loop Length</label>
+                <span className="text-green-400 font-mono font-bold">{loopLength} bars</span>
+              </div>
+              <input
+                type="range"
+                min={1}
+                max={8}
+                step={1}
+                value={loopLength}
+                onChange={(e) => setLoopLength(Number(e.target.value))}
+                className="w-full h-2 bg-gray-700 rounded-lg appearance-none cursor-pointer slider"
+              />
+            </div>
+
+            {/* Recording Name Input */}
+            <div className="mb-4">
+              <label className="block text-sm font-semibold text-white mb-2 font-mono">Recording Name:</label>
+              <input
+                type="text"
+                placeholder="Enter recording name (optional)"
+                value={recordingName}
+                onChange={(e) => setRecordingName(e.target.value)}
+                className="w-full px-3 py-2 bg-gray-800 border border-gray-600 rounded-lg text-white font-mono text-sm focus:border-purple-500 focus:outline-none"
+              />
+            </div>
+
+            {/* Recording Controls */}
+            <div className="flex gap-2 mb-4">
+              <button
+                onClick={() => {
+                  if (audioCtxRef.current.state === "suspended") audioCtxRef.current.resume();
+                  startRecording();
+                }}
+                className="flex-1 px-4 py-3 rounded-lg font-mono font-semibold transition-all"
+                style={{
+                  backgroundColor: isRecording ? '#DC2626' : '#EF4444',
+                  color: 'white'
+                }}
+              >
+                {isRecording ? '● REC' : 'Record'}
+              </button>
+              <button
+                onClick={clearRecording}
+                className="px-4 py-3 rounded-lg font-mono font-semibold transition-all"
+                style={{
+                  backgroundColor: '#111827',
+                  color: 'white'
+                }}
+              >
+                Clear
+              </button>
+            </div>
+
+            {/* Playback Controls */}
+            {recordedStems.duration && (
+              <div className="mb-4">
+                <button
+                  onClick={() => {
+                    if (audioCtxRef.current.state === "suspended") audioCtxRef.current.resume();
+                    if (isPlaying) {
+                      stopPlayback();
+                    } else {
+                      startPlayback();
+                    }
+                  }}
+                  className="w-full px-4 py-3 rounded-lg font-mono font-semibold transition-all"
+                  style={{
+                    backgroundColor: isPlaying ? '#DC2626' : '#10B981',
+                    color: 'white'
+                  }}
+                >
+                  {isPlaying ? '■ Stop' : '▶ Play Loop'}
+                </button>
+              </div>
+            )}
+
+            {/* Stems List */}
+            {recordedStems.duration && (
+              <div className="mt-4 p-4 bg-gray-900 rounded-lg border border-gray-700">
+                <h4 className="text-sm font-semibold text-white mb-3 font-mono">Stems</h4>
+                <div className="space-y-2 max-h-48 overflow-y-auto">
+                  {Object.entries(recordedStems.pads || {}).map(([stemKey, events]) => {
+                    const padIndex = parseInt(stemKey.split('_')[1]);
+                    const isMuted = mutedStems.has(stemKey);
+                    return (
+                      <div key={stemKey} className="flex items-center justify-between p-2 bg-gray-800 rounded">
+                        <span className="text-xs font-mono text-white">
+                          Pad {padIndex + 1} ({events.length} notes)
+                        </span>
+                        <button
+                          onClick={() => toggleStemMute(stemKey)}
+                          className="px-3 py-1 rounded text-xs font-mono font-semibold"
+                          style={{
+                            backgroundColor: isMuted ? '#6B7280' : '#8B5CF6',
+                            color: 'white'
+                          }}
+                        >
+                          {isMuted ? 'Muted' : 'Active'}
+                        </button>
+                      </div>
+                    );
+                  })}
+                  {Object.entries(recordedStems.drums || {}).map(([stemKey, events]) => {
+                    const drumIndex = parseInt(stemKey.split('_')[1]);
+                    const isMuted = mutedStems.has(stemKey);
+                    return (
+                      <div key={stemKey} className="flex items-center justify-between p-2 bg-gray-800 rounded">
+                        <span className="text-xs font-mono text-white">
+                          {DRUM_NAMES[drumIndex]} ({events.length} hits)
+                        </span>
+                        <button
+                          onClick={() => toggleStemMute(stemKey)}
+                          className="px-3 py-1 rounded text-xs font-mono font-semibold"
+                          style={{
+                            backgroundColor: isMuted ? '#6B7280' : '#FB8C52',
+                            color: 'white'
+                          }}
+                        >
+                          {isMuted ? 'Muted' : 'Active'}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Export/Import Controls */}
+            {recordedStems.duration && (
+              <div className="mt-4 flex gap-2">
+                <button
+                  onClick={() => exportRecordingAsJSON(recordedStems, recordingName || 'current-recording')}
+                  className="flex-1 px-4 py-2 bg-pink-600 hover:bg-pink-700 text-white rounded-lg font-mono text-sm font-semibold transition-all"
+                >
+                  Export JSON
+                </button>
+                <input
+                  type="file"
+                  accept=".json"
+                  onChange={importRecordingFromJSON}
+                  className="hidden"
+                  id="import-file"
+                />
+                <label
+                  htmlFor="import-file"
+                  className="flex-1 px-4 py-2 bg-green-600 hover:bg-green-700 text-white rounded-lg font-mono text-sm font-semibold transition-all cursor-pointer text-center"
+                >
+                  Import JSON
+                </label>
+              </div>
+            )}
+
+            {/* Saved Recordings */}
+            <div className="mt-4">
+              <div className="flex items-center justify-between mb-3">
+                <h4 className="text-sm font-semibold text-white font-mono">Saved Recordings ({savedRecordings.length})</h4>
+                <button
+                  onClick={() => setShowSavedRecordings(!showSavedRecordings)}
+                  className="px-3 py-1 bg-gray-900 hover:bg-gray-800 text-white rounded font-mono text-xs transition-all"
+                >
+                  {showSavedRecordings ? 'Hide' : 'Show'}
+                </button>
+              </div>
+              
+              {showSavedRecordings && (
+                <div className="p-4 bg-gray-900 rounded-lg border border-gray-700">
+                  {savedRecordings.length === 0 ? (
+                    <p className="text-gray-400 text-sm font-mono text-center py-4">No saved recordings yet</p>
+                  ) : (
+                    <div className="space-y-2 max-h-64 overflow-y-auto">
+                      {savedRecordings.map((recording) => (
+                        <div key={recording.id} className="flex items-center justify-between p-3 bg-gray-800 rounded border border-gray-600">
+                          <div className="flex-1 min-w-0">
+                            <h5 className="text-sm font-semibold text-white font-mono truncate">{recording.name}</h5>
+                            <div className="flex items-center gap-4 mt-1">
+                              <span className="text-xs text-gray-400 font-mono">
+                                {new Date(recording.timestamp).toLocaleDateString()} {new Date(recording.timestamp).toLocaleTimeString()}
+                              </span>
+                              <span className="text-xs text-gray-400 font-mono">
+                                {recording.data.duration?.toFixed(1)}s
+                              </span>
+                              <span className="text-xs text-gray-400 font-mono">
+                                {Object.keys(recording.data.pads || {}).length + Object.keys(recording.data.drums || {}).length} stems
+                              </span>
+                            </div>
+                          </div>
+                          <div className="flex gap-2 ml-3">
+                            <button
+                              onClick={() => loadRecording(recording.data)}
+                              className="px-3 py-1 bg-purple-600 hover:bg-purple-700 text-white rounded text-xs font-mono font-semibold transition-all"
+                            >
+                              Load
+                            </button>
+                            <button
+                              onClick={() => exportRecordingAsJSON(recording.data, recording.name)}
+                              className="px-3 py-1 bg-blue-600 hover:bg-blue-700 text-white rounded text-xs font-mono font-semibold transition-all"
+                            >
+                              Export
+                            </button>
+                            <button
+                              onClick={() => {
+                                if (window.confirm(`Delete "${recording.name}"?`)) {
+                                  deleteRecordingFromStorage(recording.id);
+                                }
+                              }}
+                              className="px-3 py-1 bg-red-600 hover:bg-red-700 text-white rounded text-xs font-mono font-semibold transition-all"
+                            >
+                              Delete
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  
+                  {savedRecordings.length > 0 && (
+                    <div className="mt-4 pt-3 border-t border-gray-600 flex justify-between items-center">
+                      <span className="text-xs text-gray-400 font-mono">
+                        Storage: {((JSON.stringify(savedRecordings).length / 1024) / 1024).toFixed(2)} MB
+                      </span>
+                      <button
+                        onClick={() => {
+                          if (window.confirm('Clear all saved recordings? This cannot be undone.')) {
+                            localStorage.removeItem(STORAGE_KEY);
+                            setSavedRecordings([]);
+                          }
+                        }}
+                        className="px-3 py-1 bg-red-600 hover:bg-red-700 text-white rounded text-xs font-mono font-semibold transition-all"
+                      >
+                        Clear All
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+
           {/* Note */}
           <div className="text-sm text-white bg-gray-800 p-4 rounded-lg font-mono border border-gray-700">
             <p className="mb-3 text-white">
-              <strong className="text-white">Note:</strong> This demo uses WebAudio to play simple oscillator tones and schedules an ADSR envelope.
+              <strong className="text-white">Note:</strong> This demo uses WebAudio to play simple oscillator tones and schedules an ADSR envelope for synth pads.
             </p>
             <p className="mb-3 text-white">
-              Click the pads or use keyboard keys <span className="text-purple-400 font-bold">(Q W E R A S D F U I O P H J K L)</span> to trigger notes.
+              <strong className="text-white">Synth Pads:</strong> Click the pads or use keyboard keys <span className="text-purple-400 font-bold">(Q W E R A S D F U I O P H J K L)</span> to trigger notes.
+            </p>
+            <p className="mb-3 text-white">
+              <strong className="text-white">Drum Pads:</strong> Click the drum pads or use keyboard keys <span className="text-orange-400 font-bold">(Z X C V B N M ,)</span> to trigger drum sounds.
+            </p>
+            <p className="mb-3 text-white">
+              <strong className="text-white">Loop Recorder:</strong> Record loops with separate stems for each pad. Each stem can be muted/unmuted independently during playback. Recording automatically stops after the selected loop length (1-8 bars at 120 BPM). Recordings are automatically saved to browser storage and persist across sessions.
+            </p>
+            <p className="mb-3 text-white">
+              <strong className="text-white">Persistent Storage:</strong> All recordings are automatically saved to your browser's localStorage. You can load, export, and delete saved recordings. Export recordings as JSON files to share or backup your work.
+            </p>
+            <p className="mb-3 text-white">
+              <strong className="text-white">Keyboard Shortcuts:</strong> Press <span className="text-green-400 font-bold">Shift + R</span> to start recording a new loop quickly.
             </p>
             <p className="text-white">
               When a pad is triggered it logs the synthesis parameters to the console — this models how parameters would be passed to a deeper synthesis engine (e.g., hardware).
