@@ -50,8 +50,8 @@ function WaveformVisualizer({ audioContext, analyzerNode, activeNotes }) {
       ctx.fillRect(0, 0, canvas.width, canvas.height);
 
       // Draw waveform (time domain)
-      ctx.strokeStyle = '#8B5CF6';
-      ctx.lineWidth = 2;
+      ctx.strokeStyle = '#9c72ffff';
+      ctx.lineWidth = 1;
       ctx.beginPath();
 
       const sliceWidth = canvas.width / bufferLength;
@@ -73,7 +73,7 @@ function WaveformVisualizer({ audioContext, analyzerNode, activeNotes }) {
       ctx.stroke();
 
       // Draw frequency spectrum (background)
-      ctx.fillStyle = 'rgba(139, 92, 246, 0.1)';
+      ctx.fillStyle = 'rgba(203, 48, 238, 0.2)';
       const barWidth = canvas.width / bufferLength;
       
       for (let i = 0; i < bufferLength; i++) {
@@ -83,7 +83,7 @@ function WaveformVisualizer({ audioContext, analyzerNode, activeNotes }) {
 
       // Draw active notes
       if (activeNotes.length > 0) {
-        ctx.fillStyle = '#A855F7';
+        ctx.fillStyle = '#b167f8ff';
         ctx.font = 'bold 16px JetBrains Mono, monospace';
         ctx.textAlign = 'left';
         
@@ -91,17 +91,17 @@ function WaveformVisualizer({ audioContext, analyzerNode, activeNotes }) {
         const textWidth = ctx.measureText(noteText).width;
         
         // Background for notes
-        ctx.fillStyle = 'rgba(168, 85, 247, 0.2)';
+        ctx.fillStyle = 'rgba(66, 19, 110, 0.2)';
         ctx.fillRect(10, 10, textWidth + 20, 30);
         
         // Note text
-        ctx.fillStyle = '#E879F9';
+        ctx.fillStyle = '#ed76ffff';
         ctx.fillText(noteText, 20, 30);
       }
 
       // Draw title
-      ctx.fillStyle = '#9CA3AF';
-      ctx.font = '12px Inter, sans-serif';
+      ctx.fillStyle = '#558defff';
+      ctx.font = '10px JetBrains Mono, monospace';
       ctx.textAlign = 'right';
       ctx.fillText('Waveform Visualizer', canvas.width - 10, 20);
 
@@ -119,12 +119,11 @@ function WaveformVisualizer({ audioContext, analyzerNode, activeNotes }) {
 
   return (
     <div className="mb-6">
-      <div className="bg-gray-800 rounded-lg p-2 border border-gray-600">
+      <div>
         <canvas
           ref={canvasRef}
           width={800}
           height={100}
-          className="w-full h-24 bg-gray-900 rounded border border-gray-700"
           style={{ imageRendering: 'high-quality' }}
         />
       </div>
@@ -449,7 +448,14 @@ export default function BasicSynth() {
     const handleKeyDown = (e) => {
       const key = e.key.toLowerCase();
       
-      // Check for Shift + R combination to start recording
+      // Don't trigger music when user is typing in input fields
+      const isTypingInInput = e.target && (
+        e.target.tagName === 'INPUT' || 
+        e.target.tagName === 'TEXTAREA' || 
+        e.target.contentEditable === 'true'
+      );
+      
+      // Check for Shift + R combination to start recording (allow even when typing)
       if (e.shiftKey && key === 'r' && !e.repeat) {
         e.preventDefault(); // Prevent any default browser behavior
         if (!audioCtxRef.current) return;
@@ -458,6 +464,9 @@ export default function BasicSynth() {
         console.log('🎹 Recording started via keyboard shortcut (Shift + R)');
         return;
       }
+      
+      // Skip music triggers if user is typing in an input field
+      if (isTypingInInput) return;
       
       if (KEY_MAP.hasOwnProperty(key) && !e.repeat) {
         const padIndex = KEY_MAP[key];
@@ -487,6 +496,17 @@ export default function BasicSynth() {
 
     const handleKeyUp = (e) => {
       const key = e.key.toLowerCase();
+      
+      // Don't trigger music when user is typing in input fields
+      const isTypingInInput = e.target && (
+        e.target.tagName === 'INPUT' || 
+        e.target.tagName === 'TEXTAREA' || 
+        e.target.contentEditable === 'true'
+      );
+      
+      // Skip music triggers if user is typing in an input field
+      if (isTypingInInput) return;
+      
       if (KEY_MAP.hasOwnProperty(key)) {
         const padIndex = KEY_MAP[key];
         setActivePads(prev => {
@@ -1430,14 +1450,14 @@ export default function BasicSynth() {
   return (
     <div className="min-h-screen bg-gray-900 text-white font-sans">
       {/* Header */}
-      <div className="bg-gray-800 border-b border-gray-700 p-6">
+      <div className="">
         <div className="text-center">
           <h1 className="text-3xl font-bold text-white mb-2 font-mono">Sols Sound Machine</h1>
         </div>
       </div>
 
       {/* Waveform Visualizer */}
-      <div className="border-b border-gray-700">
+      <div className="border-b">
         <WaveformVisualizer 
           audioContext={audioCtxRef.current} 
           analyzerNode={analyzerRef.current} 
@@ -1448,9 +1468,9 @@ export default function BasicSynth() {
       {/* Split Screen Layout */}
       <div className="flex min-h-[calc(100vh-120px)]">
         {/* Left Side - Pad Groups */}
-        <div className="w-1/2 border-r border-gray-700">
+        <div className="w-1/2 border-r">
           {/* Pads 1-8 */}
-          <div className="p-8 border-b border-gray-700">
+          <div className="p-8 border-b">
             <h2 className="text-xl font-semibold text-white mb-6 text-center font-mono">Pads 1-8</h2>
             <div className="flex justify-center">
               <div className="grid grid-cols-4" style={{ gap: '8px' }}>
@@ -1462,7 +1482,7 @@ export default function BasicSynth() {
           </div>
 
           {/* Pads 9-16 */}
-          <div className="p-8 border-b border-gray-700">
+          <div className="p-8 border-b">
             <h2 className="text-xl font-semibold text-white mb-6 text-center font-mono">Pads 9-16</h2>
             <div className="flex justify-center">
               <div className="grid grid-cols-4" style={{ gap: '8px' }}>
@@ -1496,7 +1516,7 @@ export default function BasicSynth() {
             <select
               value={waveform}
               onChange={(e) => setWaveform(e.target.value)}
-              className="w-full p-3 rounded-lg bg-gray-800 border border-gray-600 text-white font-mono focus:outline-none focus:ring-2 focus:ring-purple-500 focus:border-transparent"
+              className="w-full p-3 rounded-lg bg-gray-800 border text-white font-mono focus:outline-none focus:ring-2 focus:ring-purple-500 focus:border-transparent"
               style={{ color: 'white', backgroundColor: '#1f2937' }}
             >
               <option value="sine" style={{ color: 'white', backgroundColor: '#1f2937' }}>Square/Saw VCO (mapped to sawtooth)</option>
@@ -1607,7 +1627,7 @@ export default function BasicSynth() {
           </div>
 
           {/* Loop Recorder */}
-          <div className="mb-8 border-t border-gray-700 pt-8">
+          <div className="mb-8 border-t pt-8">
             <h3 className="text-lg font-medium text-white mb-6 font-mono">Loop Recorder</h3>
 
             {/* Loop Length */}
@@ -1635,7 +1655,7 @@ export default function BasicSynth() {
                 placeholder="Enter recording name (optional)"
                 value={recordingName}
                 onChange={(e) => setRecordingName(e.target.value)}
-                className="w-full px-3 py-2 bg-gray-800 border border-gray-600 rounded-lg text-white font-mono text-sm focus:border-purple-500 focus:outline-none"
+                className="w-full px-3 py-2 bg-white border border-gray-300 rounded-lg text-black font-mono text-sm focus:border-purple-500 focus:outline-none placeholder-gray-400"
               />
             </div>
 
@@ -1691,7 +1711,7 @@ export default function BasicSynth() {
 
             {/* Stems List */}
             {recordedStems.duration && (
-              <div className="mt-4 p-4 bg-gray-900 rounded-lg border border-gray-700">
+              <div className="mt-4 p-4 bg-gray-900 rounded-lg border">
                 <h4 className="text-sm font-semibold text-white mb-3 font-mono">Stems</h4>
                 <div className="space-y-2 max-h-48 overflow-y-auto">
                   {Object.entries(recordedStems.pads || {}).map(([stemKey, events]) => {
